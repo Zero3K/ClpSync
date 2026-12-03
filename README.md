@@ -6,7 +6,7 @@ interactive session; the service itself cannot access those clipboards.
 
 ## Build
 
-Open `ClpSync.vcxproj` in Visual Studio 2019 and build **Release | Win32**.
+Open `ClpSync.sln` in Visual Studio 2019 and build **Release | Win32**.
 Install the optional **C++ Windows XP support for VS 2017 (v141) tools**
 component (including the Windows 7.1 SDK) in Visual Studio Installer. The
 project uses `v141_xp`, the static runtime, and the Windows Server 2003 API
