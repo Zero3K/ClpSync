@@ -104,6 +104,19 @@ static void WINAPI ServiceMain(DWORD, wchar_t**)
         WTS_SESSION_INFOW* sessions = NULL;
         DWORD count = 0;
         if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
+            for (size_t i = 0; i < workers.size();) {
+                bool active = false;
+                for (DWORD j = 0; j < count; ++j)
+                    active = active || (sessions[j].SessionId == workers[i].session &&
+                        sessions[j].State == WTSActive);
+                if (!active) {
+                    TerminateProcess(workers[i].process, 0);
+                    CloseHandle(workers[i].process);
+                    workers.erase(workers.begin() + i);
+                } else {
+                    ++i;
+                }
+            }
             for (DWORD i = 0; i < count; ++i) {
                 if (sessions[i].State != WTSActive)
                     continue;

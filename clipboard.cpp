@@ -144,7 +144,7 @@ static bool DecodeFile(const std::vector<BYTE>& file, std::vector<FormatData>& f
     return !formats.empty();
 }
 
-static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD& sequence)
+static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD expected, DWORD& sequence)
 {
     std::vector<FormatData> formats;
     if (!DecodeFile(file, formats))
@@ -162,7 +162,7 @@ static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD& se
         GlobalUnlock(handles[i]);
     }
     if (ok && OpenClipboard(window)) {
-        ok = EmptyClipboard() != FALSE;
+        ok = GetClipboardSequenceNumber() == expected && EmptyClipboard() != FALSE;
         if (ok) {
             for (size_t i = 0; i < formats.size(); ++i) {
                 if (SetClipboardData(formats[i].format, handles[i]))
@@ -171,7 +171,8 @@ static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD& se
                     ok = false;
             }
         }
-        sequence = GetClipboardSequenceNumber();
+        if (ok)
+            sequence = GetClipboardSequenceNumber();
         CloseClipboard();
     } else {
         ok = false;
@@ -250,7 +251,7 @@ int RunClipboardWorker(const std::wstring& path)
             DWORD captured = sequence;
             ClipboardReadResult result = ReadClipboard(window, local, captured);
             if (result == ClipboardRead) {
-                if (local == seen || WriteFileBytes(path, local)) {
+                if (WriteFileBytes(path, local)) {
                     seen.swap(local);
                     sequence = captured;
                 }
@@ -261,7 +262,7 @@ int RunClipboardWorker(const std::wstring& path)
             std::vector<BYTE> remote;
             DWORD error = ERROR_SUCCESS;
             if (ReadFileBytes(path, remote, error)) {
-                if (remote != seen && ApplyClipboard(window, remote, sequence))
+                if (remote != seen && ApplyClipboard(window, remote, current, sequence))
                     seen.swap(remote);
                 initialized = true;
             } else if (error == ERROR_FILE_NOT_FOUND) {
