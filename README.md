@@ -37,8 +37,8 @@ executable also runs on 64-bit Windows.
    Installation registers ClpSync to start automatically for the current
    Windows user and starts a hidden clipboard worker immediately. The worker
    runs with that user's credentials and accesses the share as that user.
-4. To remove automatic startup, run `ClpSync.exe --uninstall`. To run a worker
-   manually in the current session, use
+4. To remove automatic startup and stop the current session's worker, run
+   `ClpSync.exe --uninstall`. To run a worker manually in the current session, use
    `ClpSync.exe --run "\\server\share\clipboard.clp"`; it runs until the
    process is closed.
 

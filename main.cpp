@@ -17,10 +17,17 @@ int wmain(int argc, wchar_t** argv)
     }
     if (argc == 2 && wcscmp(argv[1], L"--uninstall") == 0)
         return UninstallAutorun();
-    if (argc == 4 && IsAbsolutePath(argv[2]) &&
-        wcscmp(argv[1], L"--run") == 0 && wcscmp(argv[3], L"--no-window") == 0) {
+    if (argc == 5 && IsAbsolutePath(argv[2]) &&
+        wcscmp(argv[1], L"--run") == 0 && wcscmp(argv[3], L"--no-window") == 0 &&
+        wcscmp(argv[4], L"--autorun") == 0) {
         FreeConsole();
-        return RunClipboardWorker(argv[2]);
+        return RunClipboardWorker(argv[2], NULL, true);
+    }
+    if ((argc == 4 || argc == 6) && IsAbsolutePath(argv[2]) &&
+        wcscmp(argv[1], L"--run") == 0 && wcscmp(argv[3], L"--no-window") == 0 &&
+        (argc == 4 || wcscmp(argv[4], L"--ready") == 0)) {
+        FreeConsole();
+        return RunClipboardWorker(argv[2], argc == 6 ? argv[5] : NULL, false);
     }
 
     fwprintf(stderr, L"Usage: ClpSync --install <absolute .clp path>\n"
