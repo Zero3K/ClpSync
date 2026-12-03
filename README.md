@@ -7,11 +7,19 @@ interactive session; the service itself cannot access those clipboards.
 ## Build
 
 Open `ClpSync.sln` in Visual Studio 2019 and build **Release | Win32**.
-Install the optional **C++ Windows XP support for VS 2017 (v141) tools**
-component (including the Windows 7.1 SDK) in Visual Studio Installer. The
-project uses `v141_xp`, the static runtime, and the Windows Server 2003 API
-target; the ordinary VS 2019 v142 runtime does not support Server 2003.
-The 32-bit executable also runs on 64-bit Windows.
+In Visual Studio Installer, select **Desktop development with C++** and these
+individual components:
+
+- **C++ Windows XP support for VS 2017 (v141) tools** (includes Windows 7.1A SDK)
+- **MSVC v141 - VS 2017 C++ x64/x86 build tools**
+- **Windows 10 SDK (10.0.19041.0)**, including its Universal CRT headers and libraries
+
+The project uses the 7.1A SDK for Windows APIs and the Windows 10 SDK for
+the Universal CRT. If `ctype.h` is missing, verify that the Windows 10 SDK
+component is installed, then restart Visual Studio and rebuild. The project
+uses `v141_xp`, the static runtime, and the Windows Server 2003 API target;
+the ordinary VS 2019 v142 runtime does not support Server 2003. The 32-bit
+executable also runs on 64-bit Windows.
 
 ## Install and use
 

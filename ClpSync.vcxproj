@@ -14,7 +14,8 @@
     <ProjectGuid>{EB664579-D209-4E9D-9483-71CEBF74E6DA}</ProjectGuid>
     <Keyword>Win32Proj</Keyword>
     <RootNamespace>ClpSync</RootNamespace>
-    <WindowsTargetPlatformVersion>7.0</WindowsTargetPlatformVersion>
+    <WindowsTargetPlatformVersion>10.0.19041.0</WindowsTargetPlatformVersion>
+    <TargetUniversalCRTVersion>10.0.19041.0</TargetUniversalCRTVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Label="Configuration">
