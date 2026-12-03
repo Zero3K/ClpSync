@@ -230,16 +230,71 @@ static bool WriteFileBytes(const std::wstring& path, const std::vector<BYTE>& fi
     return ok;
 }
 
-int RunClipboardWorker(const std::wstring& path)
+static void ReleaseStartupMutex(HANDLE mutex)
 {
+    if (mutex) {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+    }
+}
+
+int RunClipboardWorker(const std::wstring& path, const wchar_t* readyEventName,
+    bool autorunStartup)
+{
+    HANDLE startupMutex = NULL;
+    if (autorunStartup) {
+        startupMutex = CreateMutexW(NULL, FALSE, ClipboardInstallMutexName);
+        if (!startupMutex)
+            return 1;
+        DWORD wait = WaitForSingleObject(startupMutex, 10000);
+        if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
+            CloseHandle(startupMutex);
+            return 1;
+        }
+        if (!IsAutorunRegistered(path)) {
+            ReleaseStartupMutex(startupMutex);
+            return 0;
+        }
+    }
+    HANDLE workerMutex = CreateMutexW(NULL, FALSE, ClipboardWorkerMutexName);
+    if (!workerMutex) {
+        ReleaseStartupMutex(startupMutex);
+        return 1;
+    }
+    DWORD mutexWait = WaitForSingleObject(workerMutex, 0);
+    if (mutexWait != WAIT_OBJECT_0 && mutexWait != WAIT_ABANDONED) {
+        CloseHandle(workerMutex);
+        ReleaseStartupMutex(startupMutex);
+        return mutexWait == WAIT_TIMEOUT ? 0 : 1;
+    }
+    HANDLE stopEvent = CreateEventW(NULL, TRUE, FALSE, ClipboardStopEventName);
+    if (!stopEvent) {
+        ReleaseMutex(workerMutex);
+        CloseHandle(workerMutex);
+        ReleaseStartupMutex(startupMutex);
+        return 1;
+    }
     HWND window = CreateWindowExW(0, L"STATIC", L"ClpSync", 0, 0, 0, 0, 0,
         NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (!window)
+    if (!window) {
+        CloseHandle(stopEvent);
+        ReleaseMutex(workerMutex);
+        CloseHandle(workerMutex);
+        ReleaseStartupMutex(startupMutex);
         return 1;
+    }
+    if (readyEventName) {
+        HANDLE readyEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, readyEventName);
+        if (readyEvent) {
+            SetEvent(readyEvent);
+            CloseHandle(readyEvent);
+        }
+    }
+    ReleaseStartupMutex(startupMutex);
     std::vector<BYTE> seen;
     DWORD sequence = GetClipboardSequenceNumber();
     bool initialized = false;
-    for (;;) {
+    while (WaitForSingleObject(stopEvent, 0) != WAIT_OBJECT_0) {
         MSG message;
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
@@ -275,6 +330,11 @@ int RunClipboardWorker(const std::wstring& path)
                 }
             }
         }
-        Sleep(500);
+        WaitForSingleObject(stopEvent, 500);
     }
+    DestroyWindow(window);
+    CloseHandle(stopEvent);
+    ReleaseMutex(workerMutex);
+    CloseHandle(workerMutex);
+    return 0;
 }
