@@ -1,12 +1,14 @@
 #include "ClpSync.h"
 #include <wtsapi32.h>
 #include <userenv.h>
+#include <winnetwk.h>
 #include <stdio.h>
 #include <vector>
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "mpr.lib")
 
 static const wchar_t* const ServiceName = L"ClpSync";
 static std::wstring sharedPath;
@@ -26,6 +28,35 @@ static bool ExecutablePath(std::wstring& path)
     if (!length || length >= _countof(buffer))
         return false;
     path.assign(buffer, length);
+    return true;
+}
+
+static bool ServiceExecutablePath(std::wstring& path)
+{
+    if (!ExecutablePath(path))
+        return false;
+
+    size_t offset = path.compare(0, 4, L"\\\\?\\") == 0 ? 4 : 0;
+    if (path.size() < offset + 3 || path[offset + 1] != L':' || path[offset + 2] != L'\\')
+        return true;
+    wchar_t root[] = { path[offset], L':', L'\\', L'\0' };
+    if (GetDriveTypeW(root) != DRIVE_REMOTE)
+        return true;
+
+    DWORD size = 1024 * sizeof(wchar_t);
+    std::vector<wchar_t> buffer(size / sizeof(wchar_t));
+    DWORD result = WNetGetUniversalNameW(path.c_str() + offset, UNIVERSAL_NAME_INFO_LEVEL,
+        &buffer[0], &size);
+    if (result == ERROR_MORE_DATA) {
+        buffer.resize((size + sizeof(wchar_t) - 1) / sizeof(wchar_t));
+        result = WNetGetUniversalNameW(path.c_str() + offset, UNIVERSAL_NAME_INFO_LEVEL,
+            &buffer[0], &size);
+    }
+    if (result != NO_ERROR) {
+        fwprintf(stderr, L"Could not resolve network executable path: %lu\n", result);
+        return false;
+    }
+    path = reinterpret_cast<UNIVERSAL_NAME_INFOW*>(&buffer[0])->lpUniversalName;
     return true;
 }
 
@@ -161,7 +192,7 @@ int RunService(const std::wstring& path)
 int InstallService(const std::wstring& path)
 {
     std::wstring executable;
-    if (!ExecutablePath(executable)) {
+    if (!ServiceExecutablePath(executable)) {
         fwprintf(stderr, L"Could not determine executable path.\n");
         return 1;
     }

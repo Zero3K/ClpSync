@@ -23,7 +23,8 @@ executable also runs on 64-bit Windows.
 
 ## Install and use
 
-1. Copy the executable to a permanent local directory on each machine.
+1. Copy the executable to a permanent local directory on each machine
+   (recommended).
 2. Create a shared folder and grant each participating user account read,
    write, create, delete, and rename access. Use the same UNC path on every
    machine. Mapped drive letters are not available to the service.
@@ -39,6 +40,16 @@ executable also runs on 64-bit Windows.
 4. To stop and remove the service, run `ClpSync.exe --uninstall` from an
    elevated prompt. Alternatively, `ClpSync.exe --run "\\server\share\clipboard.clp"`
    runs a worker in the current session until the console is closed.
+
+If the executable is on a network drive, installation records its UNC path
+instead of the mapped drive letter. The executable's share and filesystem must
+allow the service machine's computer account to read and execute it, and each
+interactive user must also be able to read and execute it for workers to start.
+The network location must be available when the service starts. A remotely
+stored executable can be replaced by anyone with write access to it and then
+run as LocalSystem, so restrict write access or use a local directory instead.
+Services installed previously from a mapped drive must be uninstalled and
+reinstalled to update their executable path.
 
 The existing shared file is applied when a worker starts; if it does not exist,
 the first available supported clipboard is saved. Subsequent local clipboard
