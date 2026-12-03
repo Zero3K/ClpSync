@@ -1,0 +1,27 @@
+#include "ClpSync.h"
+#include <stdio.h>
+
+static bool IsAbsolutePath(const wchar_t* path)
+{
+    return (path[0] && path[1] == L':' && path[2] == L'\\') ||
+        (path[0] == L'\\' && path[1] == L'\\');
+}
+
+int wmain(int argc, wchar_t** argv)
+{
+    if (argc == 3 && IsAbsolutePath(argv[2])) {
+        if (wcscmp(argv[1], L"--install") == 0)
+            return InstallService(argv[2]);
+        if (wcscmp(argv[1], L"--service") == 0)
+            return RunService(argv[2]);
+        if (wcscmp(argv[1], L"--run") == 0)
+            return RunClipboardWorker(argv[2]);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"--uninstall") == 0)
+        return UninstallService();
+
+    fwprintf(stderr, L"Usage: ClpSync --install <absolute .clp path>\n"
+        L"       ClpSync --uninstall\n"
+        L"       ClpSync --run <absolute .clp path>\n");
+    return 1;
+}
