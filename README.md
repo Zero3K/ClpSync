@@ -23,7 +23,17 @@ executable also runs on 64-bit Windows.
 
 ## Install and use
 
-1. Copy the executable to a permanent local directory on each machine.
+1. Prefer copying the executable to a permanent local directory on each machine.
+   If installing from a mapped network drive, installation records its UNC path
+   instead of the drive letter, which is not available to the service. A UNC
+   executable path can also be used directly. The share and filesystem must
+   permit the computer's LocalSystem account (normally the domain computer
+   account) to read and execute the program, and each signed-in user must also
+   be able to read and execute it for their worker to start. Network availability
+   and permissions can prevent a network-hosted service from starting, especially
+   at boot; a local executable avoids this dependency. Restrict write access to
+   the executable and its share to trusted administrators. To fix an existing
+   installation using a mapped executable path, uninstall and reinstall it.
 2. Create a shared folder and grant each participating user account read,
    write, create, delete, and rename access. Use the same UNC path on every
    machine. Mapped drive letters are not available to the service.

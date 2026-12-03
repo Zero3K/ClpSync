@@ -1,12 +1,14 @@
 #include "ClpSync.h"
 #include <wtsapi32.h>
 #include <userenv.h>
+#include <winnetwk.h>
 #include <stdio.h>
 #include <vector>
 
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "wtsapi32.lib")
 #pragma comment(lib, "userenv.lib")
+#pragma comment(lib, "mpr.lib")
 
 static const wchar_t* const ServiceName = L"ClpSync";
 static std::wstring sharedPath;
@@ -164,6 +166,34 @@ int InstallService(const std::wstring& path)
     if (!ExecutablePath(executable)) {
         fwprintf(stderr, L"Could not determine executable path.\n");
         return 1;
+    }
+    size_t drive = executable.compare(0, 4, L"\\\\?\\") == 0 ? 4 : 0;
+    if (executable.size() >= drive + 3 && executable[drive + 1] == L':' &&
+        executable[drive + 2] == L'\\') {
+        std::wstring root = executable.substr(drive, 3);
+        UINT type = GetDriveTypeW(root.c_str());
+        if (type == DRIVE_UNKNOWN || type == DRIVE_NO_ROOT_DIR) {
+            fwprintf(stderr, L"Could not determine executable drive type.\n");
+            return 1;
+        }
+        if (type == DRIVE_REMOTE) {
+            std::wstring mappedPath = executable.substr(drive);
+            DWORD size = 0;
+            DWORD error = WNetGetUniversalNameW(mappedPath.c_str(), UNIVERSAL_NAME_INFO_LEVEL,
+                NULL, &size);
+            if (error == ERROR_MORE_DATA && size) {
+                std::vector<wchar_t> buffer((static_cast<size_t>(size) + sizeof(wchar_t) - 1) /
+                    sizeof(wchar_t));
+                error = WNetGetUniversalNameW(mappedPath.c_str(), UNIVERSAL_NAME_INFO_LEVEL,
+                    &buffer[0], &size);
+                if (error == NO_ERROR)
+                    executable = reinterpret_cast<UNIVERSAL_NAME_INFOW*>(&buffer[0])->lpUniversalName;
+            }
+            if (error != NO_ERROR) {
+                fwprintf(stderr, L"Could not resolve executable network path: %lu\n", error);
+                return 1;
+            }
+        }
     }
     std::wstring command = L"\"" + executable + L"\" --service \"" + path + L"\"";
     SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
