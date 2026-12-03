@@ -11,17 +11,20 @@ int wmain(int argc, wchar_t** argv)
 {
     if (argc == 3 && IsAbsolutePath(argv[2])) {
         if (wcscmp(argv[1], L"--install") == 0)
-            return InstallService(argv[2]);
-        if (wcscmp(argv[1], L"--service") == 0)
-            return RunService(argv[2]);
+            return InstallAutorun(argv[2]);
         if (wcscmp(argv[1], L"--run") == 0)
             return RunClipboardWorker(argv[2]);
     }
     if (argc == 2 && wcscmp(argv[1], L"--uninstall") == 0)
-        return UninstallService();
+        return UninstallAutorun();
+    if (argc == 4 && IsAbsolutePath(argv[2]) &&
+        wcscmp(argv[1], L"--run") == 0 && wcscmp(argv[3], L"--no-window") == 0) {
+        FreeConsole();
+        return RunClipboardWorker(argv[2]);
+    }
 
     fwprintf(stderr, L"Usage: ClpSync --install <absolute .clp path>\n"
         L"       ClpSync --uninstall\n"
-        L"       ClpSync --run <absolute .clp path>\n");
+        L"       ClpSync --run <absolute .clp path> [--no-window]\n");
     return 1;
 }

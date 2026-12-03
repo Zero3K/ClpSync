@@ -5,6 +5,5 @@
 #include <string>
 
 int RunClipboardWorker(const std::wstring& path);
-int RunService(const std::wstring& path);
-int InstallService(const std::wstring& path);
-int UninstallService();
+int InstallAutorun(const std::wstring& path);
+int UninstallAutorun();
