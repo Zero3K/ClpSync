@@ -1,12 +1,23 @@
 #include "ClpSync.h"
+#include <wtsapi32.h>
+#include <userenv.h>
 #include <stdio.h>
 #include <vector>
 
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "userenv.lib")
 
-static const wchar_t* const RunKey =
-    L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t* const RunValue = L"ClpSync";
+static const wchar_t* const ServiceName = L"ClpSync";
+static std::wstring sharedPath;
+static SERVICE_STATUS_HANDLE statusHandle;
+static SERVICE_STATUS status;
+static HANDLE stopEvent;
+
+struct Worker {
+    DWORD session;
+    HANDLE process;
+};
 
 static bool ExecutablePath(std::wstring& path)
 {
@@ -18,233 +29,189 @@ static bool ExecutablePath(std::wstring& path)
     return true;
 }
 
-bool IsAutorunRegistered(const std::wstring& path)
+static void SetStatus(DWORD state, DWORD error, DWORD hint)
 {
-    HKEY key = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, RunKey, 0, KEY_QUERY_VALUE, &key) != ERROR_SUCCESS)
-        return false;
-    DWORD type = 0;
-    DWORD size = 0;
-    LONG result = RegQueryValueExW(key, RunValue, NULL, &type, NULL, &size);
-    if (result != ERROR_SUCCESS || type != REG_SZ || size < sizeof(wchar_t) ||
-        size % sizeof(wchar_t)) {
-        RegCloseKey(key);
-        return false;
+    status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    status.dwCurrentState = state;
+    status.dwControlsAccepted = state == SERVICE_RUNNING ? SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN : 0;
+    status.dwWin32ExitCode = error;
+    status.dwWaitHint = hint;
+    SetServiceStatus(statusHandle, &status);
+}
+
+static void WINAPI ControlHandler(DWORD control)
+{
+    if ((control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) && stopEvent) {
+        SetStatus(SERVICE_STOP_PENDING, NO_ERROR, 5000);
+        SetEvent(stopEvent);
     }
-    std::vector<wchar_t> value(size / sizeof(wchar_t) + 1, L'\0');
-    result = RegQueryValueExW(key, RunValue, NULL, &type,
-        reinterpret_cast<BYTE*>(&value[0]), &size);
-    RegCloseKey(key);
-    if (result != ERROR_SUCCESS || type != REG_SZ)
-        return false;
+}
+
+static HANDLE StartWorker(DWORD session)
+{
+    HANDLE token = NULL;
+    if (!WTSQueryUserToken(session, &token))
+        return NULL;
+
     std::wstring executable;
-    if (!ExecutablePath(executable))
-        return false;
-    std::wstring expected = L"\"" + executable + L"\" --run \"" + path +
-        L"\" --no-window --autorun";
-    return expected == &value[0];
-}
-
-static DWORD StopRunningWorker()
-{
-    HANDLE stopEvent = OpenEventW(EVENT_MODIFY_STATE, FALSE, ClipboardStopEventName);
-    if (!stopEvent && GetLastError() == ERROR_FILE_NOT_FOUND)
-        stopEvent = CreateEventW(NULL, TRUE, TRUE, ClipboardStopEventName);
-    if (stopEvent) {
-        BOOL stopped = SetEvent(stopEvent);
-        DWORD error = stopped ? ERROR_SUCCESS : GetLastError();
-        if (error != ERROR_SUCCESS) {
-            CloseHandle(stopEvent);
-            return error;
+    HANDLE process = NULL;
+    if (ExecutablePath(executable)) {
+        std::wstring command = L"\"" + executable + L"\" --run \"" + sharedPath + L"\"";
+        std::vector<wchar_t> buffer(command.begin(), command.end());
+        buffer.push_back(L'\0');
+        STARTUPINFOW startup = {};
+        startup.cb = sizeof(startup);
+        startup.lpDesktop = const_cast<wchar_t*>(L"winsta0\\default");
+        PROCESS_INFORMATION info = {};
+        LPVOID environment = NULL;
+        if (CreateEnvironmentBlock(&environment, token, FALSE)) {
+            if (CreateProcessAsUserW(token, executable.c_str(), &buffer[0], NULL, NULL, FALSE,
+                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environment, NULL, &startup, &info)) {
+                CloseHandle(info.hThread);
+                process = info.hProcess;
+            }
+            DestroyEnvironmentBlock(environment);
         }
-    } else if (GetLastError() != ERROR_FILE_NOT_FOUND) {
-        return GetLastError();
     }
-
-    HANDLE workerMutex = OpenMutexW(SYNCHRONIZE | MUTEX_MODIFY_STATE, FALSE,
-        ClipboardWorkerMutexName);
-    if (!workerMutex) {
-        DWORD error = GetLastError();
-        if (stopEvent)
-            CloseHandle(stopEvent);
-        return error == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : error;
-    }
-    DWORD wait = WaitForSingleObject(workerMutex, 10000);
-    DWORD error = ERROR_SUCCESS;
-    if (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED) {
-        if (!ReleaseMutex(workerMutex))
-            error = GetLastError();
-    } else {
-        error = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-    }
-    CloseHandle(workerMutex);
-    if (stopEvent)
-        CloseHandle(stopEvent);
-    return error;
+    CloseHandle(token);
+    return process;
 }
 
-static int InstallAutorunLocked(const std::wstring& path)
+static void WINAPI ServiceMain(DWORD, wchar_t**)
+{
+    statusHandle = RegisterServiceCtrlHandlerW(ServiceName, ControlHandler);
+    if (!statusHandle)
+        return;
+    SetStatus(SERVICE_START_PENDING, NO_ERROR, 5000);
+    stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!stopEvent) {
+        SetStatus(SERVICE_STOPPED, GetLastError(), 0);
+        return;
+    }
+    SetStatus(SERVICE_RUNNING, NO_ERROR, 0);
+
+    std::vector<Worker> workers;
+    do {
+        for (size_t i = 0; i < workers.size();) {
+            if (WaitForSingleObject(workers[i].process, 0) == WAIT_OBJECT_0) {
+                CloseHandle(workers[i].process);
+                workers.erase(workers.begin() + i);
+            } else {
+                ++i;
+            }
+        }
+
+        WTS_SESSION_INFOW* sessions = NULL;
+        DWORD count = 0;
+        if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
+            for (size_t i = 0; i < workers.size();) {
+                bool active = false;
+                for (DWORD j = 0; j < count; ++j)
+                    active = active || (sessions[j].SessionId == workers[i].session &&
+                        sessions[j].State == WTSActive);
+                if (!active) {
+                    TerminateProcess(workers[i].process, 0);
+                    CloseHandle(workers[i].process);
+                    workers.erase(workers.begin() + i);
+                } else {
+                    ++i;
+                }
+            }
+            for (DWORD i = 0; i < count; ++i) {
+                if (sessions[i].State != WTSActive)
+                    continue;
+                bool found = false;
+                for (size_t j = 0; j < workers.size(); ++j)
+                    found = found || workers[j].session == sessions[i].SessionId;
+                if (!found) {
+                    HANDLE process = StartWorker(sessions[i].SessionId);
+                    if (process) {
+                        Worker worker = { sessions[i].SessionId, process };
+                        workers.push_back(worker);
+                    }
+                }
+            }
+            WTSFreeMemory(sessions);
+        }
+    } while (WaitForSingleObject(stopEvent, 5000) == WAIT_TIMEOUT);
+
+    for (size_t i = 0; i < workers.size(); ++i) {
+        TerminateProcess(workers[i].process, 0);
+        CloseHandle(workers[i].process);
+    }
+    CloseHandle(stopEvent);
+    stopEvent = NULL;
+    SetStatus(SERVICE_STOPPED, NO_ERROR, 0);
+}
+
+int RunService(const std::wstring& path)
+{
+    sharedPath = path;
+    SERVICE_TABLE_ENTRYW table[] = {
+        { const_cast<wchar_t*>(ServiceName), ServiceMain },
+        { NULL, NULL }
+    };
+    if (!StartServiceCtrlDispatcherW(table)) {
+        fwprintf(stderr, L"Could not start service dispatcher: %lu\n", GetLastError());
+        return 1;
+    }
+    return 0;
+}
+
+int InstallService(const std::wstring& path)
 {
     std::wstring executable;
     if (!ExecutablePath(executable)) {
         fwprintf(stderr, L"Could not determine executable path.\n");
         return 1;
     }
-
-    std::wstring command = L"\"" + executable + L"\" --run \"" + path +
-        L"\" --no-window --autorun";
-    std::wstring workerCommand = L"\"" + executable + L"\" --run \"" + path +
-        L"\" --no-window";
-    wchar_t readyNameBuffer[96];
-    swprintf_s(readyNameBuffer, _countof(readyNameBuffer), L"Local\\ClpSyncReady_%lu_%lu",
-        GetCurrentProcessId(), GetTickCount());
-    std::wstring readyEventName = readyNameBuffer;
-    workerCommand += L" --ready \"" + readyEventName + L"\"";
-    DWORD stopError = StopRunningWorker();
-    if (stopError != ERROR_SUCCESS) {
-        fwprintf(stderr, L"Could not stop the existing clipboard worker: %lu\n", stopError);
+    std::wstring command = L"\"" + executable + L"\" --service \"" + path + L"\"";
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
+    if (!manager) {
+        fwprintf(stderr, L"OpenSCManager failed: %lu\n", GetLastError());
         return 1;
     }
-    HANDLE stopEvent = CreateEventW(NULL, TRUE, FALSE, ClipboardStopEventName);
-    if (!stopEvent) {
-        fwprintf(stderr, L"Could not prepare clipboard worker: %lu\n", GetLastError());
+    SC_HANDLE service = CreateServiceW(manager, ServiceName, L"Clipboard Synchronization",
+        SERVICE_START | DELETE, SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START,
+        SERVICE_ERROR_NORMAL, command.c_str(), NULL, NULL, NULL, NULL, NULL);
+    if (!service) {
+        fwprintf(stderr, L"CreateService failed: %lu\n", GetLastError());
+        CloseServiceHandle(manager);
         return 1;
     }
-    ResetEvent(stopEvent);
-    HANDLE readyEvent = CreateEventW(NULL, TRUE, FALSE, readyEventName.c_str());
-    if (!readyEvent) {
-        CloseHandle(stopEvent);
-        fwprintf(stderr, L"Could not prepare clipboard worker: %lu\n", GetLastError());
+    if (!StartServiceW(service, 0, NULL)) {
+        fwprintf(stderr, L"Service installed, but could not be started: %lu\n", GetLastError());
+        CloseServiceHandle(service);
+        CloseServiceHandle(manager);
         return 1;
     }
-
-    std::vector<wchar_t> commandLine(workerCommand.begin(), workerCommand.end());
-    commandLine.push_back(L'\0');
-    STARTUPINFOW startup = {};
-    startup.cb = sizeof(startup);
-    PROCESS_INFORMATION process = {};
-    if (!CreateProcessW(executable.c_str(), &commandLine[0], NULL, NULL, FALSE,
-        CREATE_NO_WINDOW, NULL, NULL, &startup, &process)) {
-        DWORD error = GetLastError();
-        CloseHandle(readyEvent);
-        CloseHandle(stopEvent);
-        fwprintf(stderr, L"Could not start clipboard worker: %lu\n", error);
-        return 1;
-    }
-    HANDLE startupHandles[] = { readyEvent, process.hProcess };
-    DWORD ready = WaitForMultipleObjects(_countof(startupHandles), startupHandles, FALSE, 10000);
-    if (ready != WAIT_OBJECT_0) {
-        DWORD error = ready == WAIT_OBJECT_0 + 1 ? ERROR_PROCESS_ABORTED :
-            (ready == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError());
-        if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) {
-            TerminateProcess(process.hProcess, error);
-            WaitForSingleObject(process.hProcess, INFINITE);
-        }
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        CloseHandle(readyEvent);
-        CloseHandle(stopEvent);
-        fwprintf(stderr, L"Clipboard worker did not start: %lu\n", error);
-        return 1;
-    }
-
-    HKEY key = NULL;
-    LONG result = RegCreateKeyExW(HKEY_CURRENT_USER, RunKey, 0, NULL,
-        REG_OPTION_NON_VOLATILE, KEY_SET_VALUE, NULL, &key, NULL);
-    if (result == ERROR_SUCCESS) {
-        result = RegSetValueExW(key, RunValue, 0, REG_SZ,
-            reinterpret_cast<const BYTE*>(command.c_str()),
-            static_cast<DWORD>((command.size() + 1) * sizeof(wchar_t)));
-        RegCloseKey(key);
-    }
-    if (result != ERROR_SUCCESS) {
-        DWORD error = static_cast<DWORD>(result);
-        StopRunningWorker();
-        CloseHandle(readyEvent);
-        CloseHandle(stopEvent);
-        CloseHandle(process.hThread);
-        CloseHandle(process.hProcess);
-        fwprintf(stderr, L"Could not register automatic startup: %lu\n", error);
-        return 1;
-    }
-    CloseHandle(readyEvent);
-    CloseHandle(stopEvent);
-    CloseHandle(process.hThread);
-    CloseHandle(process.hProcess);
-    wprintf(L"Automatic startup registered and clipboard worker started.\n");
+    wprintf(L"Service installed and start requested.\n");
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
     return 0;
 }
 
-static HANDLE AcquireAutorunMutex(DWORD& error)
+int UninstallService()
 {
-    HANDLE installMutex = CreateMutexW(NULL, FALSE, ClipboardInstallMutexName);
-    if (!installMutex) {
-        error = GetLastError();
-        return NULL;
-    }
-    DWORD wait = WaitForSingleObject(installMutex, 10000);
-    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) {
-        error = wait == WAIT_TIMEOUT ? ERROR_TIMEOUT : GetLastError();
-        CloseHandle(installMutex);
-        return NULL;
-    }
-    error = ERROR_SUCCESS;
-    return installMutex;
-}
-
-static void ReleaseAutorunMutex(HANDLE installMutex)
-{
-    ReleaseMutex(installMutex);
-    CloseHandle(installMutex);
-}
-
-int InstallAutorun(const std::wstring& path)
-{
-    DWORD error = ERROR_SUCCESS;
-    HANDLE installMutex = AcquireAutorunMutex(error);
-    if (!installMutex) {
-        fwprintf(stderr, L"Could not coordinate automatic startup: %lu\n", error);
+    SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!manager) {
+        fwprintf(stderr, L"OpenSCManager failed: %lu\n", GetLastError());
         return 1;
     }
-    int result = InstallAutorunLocked(path);
-    ReleaseAutorunMutex(installMutex);
-    return result;
-}
-
-static int UninstallAutorunLocked()
-{
-    HKEY key = NULL;
-    LONG result = RegOpenKeyExW(HKEY_CURRENT_USER, RunKey, 0, KEY_SET_VALUE, &key);
-    if (result == ERROR_SUCCESS) {
-        result = RegDeleteValueW(key, RunValue);
-        RegCloseKey(key);
-        if (result != ERROR_SUCCESS && result != ERROR_FILE_NOT_FOUND) {
-            fwprintf(stderr, L"Could not remove automatic startup: %ld\n", result);
-            return 1;
-        }
-    } else if (result != ERROR_FILE_NOT_FOUND && result != ERROR_PATH_NOT_FOUND) {
-        fwprintf(stderr, L"Could not open autorun registry key: %ld\n", result);
+    SC_HANDLE service = OpenServiceW(manager, ServiceName, SERVICE_STOP | DELETE | SERVICE_QUERY_STATUS);
+    if (!service) {
+        fwprintf(stderr, L"OpenService failed: %lu\n", GetLastError());
+        CloseServiceHandle(manager);
         return 1;
     }
-    DWORD stopError = StopRunningWorker();
-    if (stopError != ERROR_SUCCESS) {
-        fwprintf(stderr, L"Automatic startup removed, but the worker could not be stopped: %lu\n",
-            stopError);
-        return 1;
-    }
-    wprintf(L"Automatic startup removed and current worker stopped.\n");
-    return 0;
-}
-
-int UninstallAutorun()
-{
-    DWORD error = ERROR_SUCCESS;
-    HANDLE installMutex = AcquireAutorunMutex(error);
-    if (!installMutex) {
-        fwprintf(stderr, L"Could not coordinate automatic startup: %lu\n", error);
-        return 1;
-    }
-    int result = UninstallAutorunLocked();
-    ReleaseAutorunMutex(installMutex);
-    return result;
+    SERVICE_STATUS current;
+    ControlService(service, SERVICE_CONTROL_STOP, &current);
+    BOOL deleted = DeleteService(service);
+    if (!deleted)
+        fwprintf(stderr, L"DeleteService failed: %lu\n", GetLastError());
+    else
+        wprintf(L"Service removed.\n");
+    CloseServiceHandle(service);
+    CloseServiceHandle(manager);
+    return deleted ? 0 : 1;
 }

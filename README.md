@@ -23,30 +23,28 @@ executable also runs on 64-bit Windows.
 
 ## Install and use
 
-1. Copy the executable to a permanent local directory for the signed-in user.
+1. Copy the executable to a permanent local directory on each machine.
 2. Create a shared folder and grant each participating user account read,
    write, create, delete, and rename access. Use the same UNC path on every
-   machine. Use the UNC path; mapped drive letters may not be available at
-   sign-in.
-3. From a command prompt on each machine, run:
+   machine. Mapped drive letters are not available to the service.
+3. From an elevated command prompt on each machine, run:
 
    ```cmd
    ClpSync.exe --install "\\server\share\clipboard.clp"
    ```
 
-   Installation registers ClpSync to start automatically for the current
-   Windows user and starts a hidden clipboard worker immediately. The worker
-   runs with that user's credentials and accesses the share as that user.
-4. To remove automatic startup and stop the current session's worker, run
-   `ClpSync.exe --uninstall`. To run a worker manually in the current session, use
-   `ClpSync.exe --run "\\server\share\clipboard.clp"`; it runs until the
-   process is closed.
+   Installation configures automatic startup and requests a service start.
+   The service runs as LocalSystem to obtain session tokens; each worker runs
+   with the signed-in user's credentials and accesses the share as that user.
+4. To stop and remove the service, run `ClpSync.exe --uninstall` from an
+   elevated prompt. Alternatively, `ClpSync.exe --run "\\server\share\clipboard.clp"`
+   runs a worker in the current session until the console is closed.
 
 The existing shared file is applied when a worker starts; if it does not exist,
 the first available supported clipboard is saved. Subsequent local clipboard
 changes are published and other workers poll for them. Concurrent changes use
 last-writer-wins semantics. If the share is temporarily unavailable, workers
-retry. The automatic-start worker runs when the registered user signs in.
+retry. The service retries starting workers when sessions become active.
 
 The NT-format `.clp` file contains Unicode and ANSI text, DIB images, locale,
 and the registered HTML and Rich Text formats when available, up to 16 MiB.
