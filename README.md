@@ -24,14 +24,23 @@ executable also runs on 64-bit Windows.
 ## Install and use
 
 1. Copy the executable to a permanent local directory on each machine.
-2. Create a shared folder and grant each participating user account read,
-   write, create, delete, and rename access. Use the same UNC path on every
-   machine. Mapped drive letters are not available to the service.
+2. Make the same `.clp` file accessible from every machine and grant each
+   participating user account read, write, create, delete, and rename access.
+   For a network share, use its UNC path directly; mapped drive letters are not
+   available to the service. For a host and guest, you can instead configure a
+   shared folder in your virtualization software and use the folder's local
+   path on each machine. The paths can differ as long as they refer to the same
+   shared file.
 3. From an elevated command prompt on each machine, run:
 
    ```cmd
    ClpSync.exe --install "\\server\share\clipboard.clp"
    ```
+
+   With a hypervisor shared folder, pass the path exposed on that machine
+   instead, for example `ClpSync.exe --install "C:\VMShare\clipboard.clp"` on
+   the host and `ClpSync.exe --install "D:\VMShare\clipboard.clp"` in the
+   guest, where both paths refer to the same shared file.
 
    Installation configures automatic startup and requests a service start.
    The service runs as LocalSystem to obtain session tokens; each worker runs
