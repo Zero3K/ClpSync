@@ -59,6 +59,11 @@ static HANDLE StartWorker(DWORD session)
     std::wstring executable;
     HANDLE process = NULL;
     if (ExecutablePath(executable)) {
+        DebugLog("Launching worker session=%lu executable=%ls", session, executable.c_str());
+        std::wstring workingDirectory;
+        size_t separator = executable.find_last_of(L"\\/");
+        if (separator != std::wstring::npos)
+            workingDirectory.assign(executable, 0, separator);
         std::wstring command = L"\"" + executable + L"\" --run \"" + sharedPath + L"\"";
         if (!debugLogPath.empty())
             command += L" --debug \"" + debugLogPath + L"\"";
@@ -71,7 +76,8 @@ static HANDLE StartWorker(DWORD session)
         LPVOID environment = NULL;
         if (CreateEnvironmentBlock(&environment, token, FALSE)) {
             if (CreateProcessAsUserW(token, executable.c_str(), &buffer[0], NULL, NULL, FALSE,
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environment, NULL, &startup, &info)) {
+                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environment,
+                workingDirectory.empty() ? NULL : workingDirectory.c_str(), &startup, &info)) {
                 CloseHandle(info.hThread);
                 process = info.hProcess;
                 DebugLog("Started worker session=%lu pid=%lu", session, info.dwProcessId);

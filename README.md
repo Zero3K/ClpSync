@@ -74,6 +74,10 @@ seconds. Logging stops at approximately 4 MiB; move or delete the log
 while debugging if more output is needed. Remove `--debug` by reinstalling the
 service normally to disable logging.
 
+If service logs report `CreateProcessAsUserW ... error=2`, verify that the
+logged executable path exists and is accessible to the signed-in user. Keep
+the executable on a local disk rather than a mapped drive.
+
 The NT-format `.clp` file contains Unicode and ANSI text, DIB images, locale,
 and the registered HTML and Rich Text formats when available, up to 16 MiB.
 Other formats, including file transfers and GDI/metafile handles, are not

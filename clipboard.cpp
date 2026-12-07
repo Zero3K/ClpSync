@@ -225,8 +225,15 @@ static bool ReadFileBytes(const std::wstring& path, std::vector<BYTE>& file, DWO
     bool ok = GetFileSizeEx(handle, &size) != FALSE;
     if (!ok)
         DebugLog("GetFileSizeEx failed error=%lu", GetLastError());
-    if (ok && (size.QuadPart <= 0 || size.QuadPart > MaxFileSize)) {
-        DebugLog("Clipboard file size invalid");
+    if (ok && size.QuadPart == 0) {
+        DebugLog("Clipboard file is empty; initializing from local clipboard");
+        error = ERROR_FILE_NOT_FOUND;
+        CloseHandle(handle);
+        return false;
+    }
+    if (ok && size.QuadPart > MaxFileSize) {
+        DebugLog("Clipboard file size invalid high=%lu low=%lu",
+            static_cast<unsigned long>(size.HighPart), size.LowPart);
         ok = false;
     }
     if (ok) {
