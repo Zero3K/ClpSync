@@ -284,6 +284,9 @@ int RunClipboardWorker(const std::wstring& path)
                 }
             }
         }
-        Sleep(500);
+        for (int i = 0; i < 5 && !stopRequested; ++i)
+            Sleep(100);
     }
+    DestroyWindow(window);
+    return 0;
 }
