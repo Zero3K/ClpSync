@@ -46,6 +46,32 @@ changes are published and other workers poll for them. Concurrent changes use
 last-writer-wins semantics. If the share is temporarily unavailable, workers
 retry. The service retries starting workers when sessions become active.
 
+## Diagnostics
+
+For a worker running in the current session, append `--debug` to print
+diagnostics to the console:
+
+```cmd
+ClpSync.exe --run "\\server\share\clipboard.clp" --debug
+```
+
+For service diagnostics, reinstall the service with `--debug` and an absolute
+local log-file path, for example:
+
+```cmd
+ClpSync.exe --uninstall
+ClpSync.exe --install "\\server\share\clipboard.clp" --debug "C:\ClpSyncLogs\debug.log"
+```
+
+Create the log directory first. The service account and each interactive user
+whose worker should log need permission to append to the file. Restrict access
+to trusted users. The service passes the log path to its workers; log entries
+include process and session IDs, operation names, and Windows error codes, but
+not clipboard contents. A worker can also log to a file by supplying the path
+after `--debug`. Logging stops at approximately 4 MiB; move or delete the log
+while debugging if more output is needed. Remove `--debug` by reinstalling the
+service normally to disable logging.
+
 The NT-format `.clp` file contains Unicode and ANSI text, DIB images, locale,
 and the registered HTML and Rich Text formats when available, up to 16 MiB.
 Other formats, including file transfers and GDI/metafile handles, are not

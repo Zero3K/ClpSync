@@ -10,6 +10,7 @@
 
 static const wchar_t* const ServiceName = L"ClpSync";
 static std::wstring sharedPath;
+static std::wstring debugLogPath;
 static SERVICE_STATUS_HANDLE statusHandle;
 static SERVICE_STATUS status;
 static HANDLE stopEvent;
@@ -50,13 +51,17 @@ static void WINAPI ControlHandler(DWORD control)
 static HANDLE StartWorker(DWORD session)
 {
     HANDLE token = NULL;
-    if (!WTSQueryUserToken(session, &token))
+    if (!WTSQueryUserToken(session, &token)) {
+        DebugLog("WTSQueryUserToken session=%lu failed error=%lu", session, GetLastError());
         return NULL;
+    }
 
     std::wstring executable;
     HANDLE process = NULL;
     if (ExecutablePath(executable)) {
         std::wstring command = L"\"" + executable + L"\" --run \"" + sharedPath + L"\"";
+        if (!debugLogPath.empty())
+            command += L" --debug \"" + debugLogPath + L"\"";
         std::vector<wchar_t> buffer(command.begin(), command.end());
         buffer.push_back(L'\0');
         STARTUPINFOW startup = {};
@@ -69,9 +74,16 @@ static HANDLE StartWorker(DWORD session)
                 CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, environment, NULL, &startup, &info)) {
                 CloseHandle(info.hThread);
                 process = info.hProcess;
+                DebugLog("Started worker session=%lu pid=%lu", session, info.dwProcessId);
+            } else {
+                DebugLog("CreateProcessAsUserW session=%lu failed error=%lu", session, GetLastError());
             }
             DestroyEnvironmentBlock(environment);
+        } else {
+            DebugLog("CreateEnvironmentBlock session=%lu failed error=%lu", session, GetLastError());
         }
+    } else {
+        DebugLog("GetModuleFileNameW failed or path too long error=%lu", GetLastError());
     }
     CloseHandle(token);
     return process;
@@ -80,20 +92,29 @@ static HANDLE StartWorker(DWORD session)
 static void WINAPI ServiceMain(DWORD, wchar_t**)
 {
     statusHandle = RegisterServiceCtrlHandlerW(ServiceName, ControlHandler);
-    if (!statusHandle)
+    if (!statusHandle) {
+        DebugLog("RegisterServiceCtrlHandlerW failed error=%lu", GetLastError());
         return;
+    }
     SetStatus(SERVICE_START_PENDING, NO_ERROR, 5000);
     stopEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
     if (!stopEvent) {
-        SetStatus(SERVICE_STOPPED, GetLastError(), 0);
+        DWORD error = GetLastError();
+        DebugLog("CreateEventW failed error=%lu", error);
+        SetStatus(SERVICE_STOPPED, error, 0);
         return;
     }
     SetStatus(SERVICE_RUNNING, NO_ERROR, 0);
+    DebugLog("Service running; checking active sessions");
 
     std::vector<Worker> workers;
+    DWORD lastActiveCount = static_cast<DWORD>(-1);
     do {
         for (size_t i = 0; i < workers.size();) {
             if (WaitForSingleObject(workers[i].process, 0) == WAIT_OBJECT_0) {
+                DWORD exitCode = 0;
+                GetExitCodeProcess(workers[i].process, &exitCode);
+                DebugLog("Worker exited session=%lu exit=%lu", workers[i].session, exitCode);
                 CloseHandle(workers[i].process);
                 workers.erase(workers.begin() + i);
             } else {
@@ -104,12 +125,21 @@ static void WINAPI ServiceMain(DWORD, wchar_t**)
         WTS_SESSION_INFOW* sessions = NULL;
         DWORD count = 0;
         if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
+            DWORD activeCount = 0;
+            for (DWORD i = 0; i < count; ++i)
+                if (sessions[i].State == WTSActive)
+                    ++activeCount;
+            if (activeCount != lastActiveCount) {
+                DebugLog("Active sessions=%lu", activeCount);
+                lastActiveCount = activeCount;
+            }
             for (size_t i = 0; i < workers.size();) {
                 bool active = false;
                 for (DWORD j = 0; j < count; ++j)
                     active = active || (sessions[j].SessionId == workers[i].session &&
                         sessions[j].State == WTSActive);
                 if (!active) {
+                    DebugLog("Stopping worker in inactive session=%lu", workers[i].session);
                     TerminateProcess(workers[i].process, 0);
                     CloseHandle(workers[i].process);
                     workers.erase(workers.begin() + i);
@@ -132,6 +162,8 @@ static void WINAPI ServiceMain(DWORD, wchar_t**)
                 }
             }
             WTSFreeMemory(sessions);
+        } else {
+            DebugLog("WTSEnumerateSessionsW failed error=%lu", GetLastError());
         }
     } while (WaitForSingleObject(stopEvent, 5000) == WAIT_TIMEOUT);
 
@@ -142,30 +174,46 @@ static void WINAPI ServiceMain(DWORD, wchar_t**)
     CloseHandle(stopEvent);
     stopEvent = NULL;
     SetStatus(SERVICE_STOPPED, NO_ERROR, 0);
+    DebugLog("Service stopped");
 }
 
-int RunService(const std::wstring& path)
+int RunService(const std::wstring& path, const std::wstring& logPath)
 {
     sharedPath = path;
+    debugLogPath = logPath;
+    DebugLog("Starting service dispatcher");
     SERVICE_TABLE_ENTRYW table[] = {
         { const_cast<wchar_t*>(ServiceName), ServiceMain },
         { NULL, NULL }
     };
     if (!StartServiceCtrlDispatcherW(table)) {
-        fwprintf(stderr, L"Could not start service dispatcher: %lu\n", GetLastError());
+        DWORD error = GetLastError();
+        DebugLog("StartServiceCtrlDispatcherW failed error=%lu", error);
+        fwprintf(stderr, L"Could not start service dispatcher: %lu\n", error);
         return 1;
     }
     return 0;
 }
 
-int InstallService(const std::wstring& path)
+int InstallService(const std::wstring& path, const std::wstring& logPath)
 {
+    if (!logPath.empty()) {
+        HANDLE log = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+            NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (log == INVALID_HANDLE_VALUE) {
+            fwprintf(stderr, L"Could not open debug log: %lu\n", GetLastError());
+            return 1;
+        }
+        CloseHandle(log);
+    }
     std::wstring executable;
     if (!ExecutablePath(executable)) {
         fwprintf(stderr, L"Could not determine executable path.\n");
         return 1;
     }
     std::wstring command = L"\"" + executable + L"\" --service \"" + path + L"\"";
+    if (!logPath.empty())
+        command += L" --debug \"" + logPath + L"\"";
     SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
     if (!manager) {
         fwprintf(stderr, L"OpenSCManager failed: %lu\n", GetLastError());

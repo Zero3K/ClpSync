@@ -42,8 +42,10 @@ enum ClipboardReadResult { ClipboardBusy, ClipboardUnsupported, ClipboardRead };
 
 static ClipboardReadResult ReadClipboard(HWND window, std::vector<BYTE>& file, DWORD& sequence)
 {
-    if (!OpenClipboard(window))
+    if (!OpenClipboard(window)) {
+        DebugLog("OpenClipboard for reading failed error=%lu", GetLastError());
         return ClipboardBusy;
+    }
     std::vector<FormatData> formats;
     UINT format = 0;
     size_t total = sizeof(FileHeader);
@@ -54,11 +56,15 @@ static ClipboardReadResult ReadClipboard(HWND window, std::vector<BYTE>& file, D
             continue;
         HANDLE data = GetClipboardData(format);
         SIZE_T size = data ? GlobalSize(data) : 0;
-        if (!size || size > MaxFileSize || total + sizeof(FormatHeader) + size > MaxFileSize)
+        if (!size || size > MaxFileSize || total + sizeof(FormatHeader) + size > MaxFileSize) {
+            DebugLog("Skipping clipboard format=%u size=%lu", format, static_cast<unsigned long>(size));
             continue;
+        }
         const BYTE* bytes = static_cast<const BYTE*>(GlobalLock(data));
-        if (!bytes)
+        if (!bytes) {
+            DebugLog("GlobalLock for clipboard format=%u failed error=%lu", format, GetLastError());
             continue;
+        }
         item.bytes.assign(bytes, bytes + size);
         GlobalUnlock(data);
         total += sizeof(FormatHeader) + size;
@@ -66,8 +72,12 @@ static ClipboardReadResult ReadClipboard(HWND window, std::vector<BYTE>& file, D
     }
     sequence = GetClipboardSequenceNumber();
     CloseClipboard();
-    if (formats.empty())
+    if (formats.empty()) {
+        DebugLog("Clipboard has no readable supported formats");
         return ClipboardUnsupported;
+    }
+    DebugLog("Read clipboard formats=%u bytes=%lu sequence=%lu",
+        static_cast<unsigned int>(formats.size()), static_cast<unsigned long>(total), sequence);
 
     file.assign(total, 0);
     FileHeader header = { NtClpSignature, static_cast<WORD>(formats.size()) };
@@ -147,14 +157,18 @@ static bool DecodeFile(const std::vector<BYTE>& file, std::vector<FormatData>& f
 static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD expected, DWORD& sequence)
 {
     std::vector<FormatData> formats;
-    if (!DecodeFile(file, formats))
+    if (!DecodeFile(file, formats)) {
+        DebugLog("Clipboard file invalid or contains no supported formats");
         return false;
+    }
     std::vector<HGLOBAL> handles(formats.size(), NULL);
     bool ok = true;
     for (size_t i = 0; i < formats.size(); ++i) {
         handles[i] = GlobalAlloc(GMEM_MOVEABLE, formats[i].bytes.size());
         void* data = handles[i] ? GlobalLock(handles[i]) : NULL;
         if (!data) {
+            DebugLog("Clipboard memory allocation/lock failed format=%u error=%lu",
+                formats[i].format, GetLastError());
             ok = false;
             break;
         }
@@ -162,19 +176,33 @@ static bool ApplyClipboard(HWND window, const std::vector<BYTE>& file, DWORD exp
         GlobalUnlock(handles[i]);
     }
     if (ok && OpenClipboard(window)) {
-        ok = GetClipboardSequenceNumber() == expected && EmptyClipboard() != FALSE;
+        DWORD current = GetClipboardSequenceNumber();
+        ok = current == expected;
+        if (!ok)
+            DebugLog("Clipboard changed during file read expected=%lu current=%lu", expected, current);
+        if (ok && !EmptyClipboard()) {
+            DebugLog("EmptyClipboard failed error=%lu", GetLastError());
+            ok = false;
+        }
         if (ok) {
             for (size_t i = 0; i < formats.size(); ++i) {
                 if (SetClipboardData(formats[i].format, handles[i]))
                     handles[i] = NULL;
-                else
+                else {
+                    DebugLog("SetClipboardData failed format=%u error=%lu", formats[i].format, GetLastError());
                     ok = false;
+                }
             }
         }
-        if (ok)
+        if (ok) {
             sequence = GetClipboardSequenceNumber();
+            DebugLog("Applied clipboard formats=%u sequence=%lu",
+                static_cast<unsigned int>(formats.size()), sequence);
+        }
         CloseClipboard();
     } else {
+        if (ok)
+            DebugLog("OpenClipboard for applying failed error=%lu", GetLastError());
         ok = false;
     }
     for (size_t i = 0; i < handles.size(); ++i)
@@ -189,14 +217,27 @@ static bool ReadFileBytes(const std::wstring& path, std::vector<BYTE>& file, DWO
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (handle == INVALID_HANDLE_VALUE) {
         error = GetLastError();
+        DebugLog("Open clipboard file failed error=%lu", error);
         return false;
     }
     LARGE_INTEGER size;
     DWORD read = 0;
-    bool ok = GetFileSizeEx(handle, &size) && size.QuadPart > 0 && size.QuadPart <= MaxFileSize;
+    bool ok = GetFileSizeEx(handle, &size) != FALSE;
+    if (!ok)
+        DebugLog("GetFileSizeEx failed error=%lu", GetLastError());
+    if (ok && (size.QuadPart <= 0 || size.QuadPart > MaxFileSize)) {
+        DebugLog("Clipboard file size invalid");
+        ok = false;
+    }
     if (ok) {
         file.resize(static_cast<size_t>(size.QuadPart));
-        ok = ReadFile(handle, &file[0], static_cast<DWORD>(file.size()), &read, NULL) && read == file.size();
+        if (!ReadFile(handle, &file[0], static_cast<DWORD>(file.size()), &read, NULL)) {
+            DebugLog("ReadFile failed error=%lu", GetLastError());
+            ok = false;
+        } else if (read != file.size()) {
+            DebugLog("Clipboard file read was incomplete");
+            ok = false;
+        }
     }
     CloseHandle(handle);
     error = ok ? ERROR_SUCCESS : ERROR_INVALID_DATA;
@@ -214,19 +255,28 @@ static bool WriteFileBytes(const std::wstring& path, const std::vector<BYTE>& fi
         temporary = path + suffix;
         handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_NEW,
             FILE_ATTRIBUTE_TEMPORARY, NULL);
-        if (handle == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS)
+        if (handle == INVALID_HANDLE_VALUE && GetLastError() != ERROR_FILE_EXISTS) {
+            DebugLog("Create temporary clipboard file failed error=%lu", GetLastError());
             return false;
+        }
     }
-    if (handle == INVALID_HANDLE_VALUE)
+    if (handle == INVALID_HANDLE_VALUE) {
+        DebugLog("Could not create a unique temporary clipboard file");
         return false;
+    }
     DWORD written = 0;
     bool ok = WriteFile(handle, &file[0], static_cast<DWORD>(file.size()), &written, NULL) &&
         written == file.size() && FlushFileBuffers(handle);
-    CloseHandle(handle);
-    if (ok)
-        ok = MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
     if (!ok)
+        DebugLog("Write or flush clipboard file failed error=%lu", GetLastError());
+    CloseHandle(handle);
+    if (ok && !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DebugLog("MoveFileExW failed error=%lu", GetLastError());
+        ok = false;
+    }
+    if (!ok) {
         DeleteFileW(temporary.c_str());
+    }
     return ok;
 }
 
@@ -240,11 +290,15 @@ static BOOL WINAPI ConsoleControlHandler(DWORD)
 
 int RunClipboardWorker(const std::wstring& path)
 {
-    SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
+    DebugLog("Worker starting");
+    if (!SetConsoleCtrlHandler(ConsoleControlHandler, TRUE))
+        DebugLog("SetConsoleCtrlHandler failed error=%lu", GetLastError());
     HWND window = CreateWindowExW(0, L"STATIC", L"ClpSync", 0, 0, 0, 0, 0,
         NULL, NULL, GetModuleHandleW(NULL), NULL);
-    if (!window)
+    if (!window) {
+        DebugLog("CreateWindowExW failed error=%lu", GetLastError());
         return 1;
+    }
     std::vector<BYTE> seen;
     DWORD sequence = GetClipboardSequenceNumber();
     bool initialized = false;
@@ -261,6 +315,7 @@ int RunClipboardWorker(const std::wstring& path)
             ClipboardReadResult result = ReadClipboard(window, local, captured);
             if (result == ClipboardRead) {
                 if (WriteFileBytes(path, local)) {
+                    DebugLog("Published local clipboard");
                     seen.swap(local);
                     sequence = captured;
                 }
@@ -278,6 +333,7 @@ int RunClipboardWorker(const std::wstring& path)
                 std::vector<BYTE> local;
                 DWORD captured = sequence;
                 if (ReadClipboard(window, local, captured) == ClipboardRead && WriteFileBytes(path, local)) {
+                    DebugLog("Created shared clipboard file from local clipboard");
                     seen.swap(local);
                     sequence = captured;
                     initialized = true;
@@ -288,5 +344,6 @@ int RunClipboardWorker(const std::wstring& path)
             Sleep(100);
     }
     DestroyWindow(window);
+    DebugLog("Worker stopped");
     return 0;
 }
