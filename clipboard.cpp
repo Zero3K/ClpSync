@@ -230,8 +230,17 @@ static bool WriteFileBytes(const std::wstring& path, const std::vector<BYTE>& fi
     return ok;
 }
 
+static volatile LONG stopRequested = 0;
+
+static BOOL WINAPI ConsoleControlHandler(DWORD)
+{
+    InterlockedExchange(&stopRequested, 1);
+    return TRUE;
+}
+
 int RunClipboardWorker(const std::wstring& path)
 {
+    SetConsoleCtrlHandler(ConsoleControlHandler, TRUE);
     HWND window = CreateWindowExW(0, L"STATIC", L"ClpSync", 0, 0, 0, 0, 0,
         NULL, NULL, GetModuleHandleW(NULL), NULL);
     if (!window)
@@ -239,7 +248,7 @@ int RunClipboardWorker(const std::wstring& path)
     std::vector<BYTE> seen;
     DWORD sequence = GetClipboardSequenceNumber();
     bool initialized = false;
-    for (;;) {
+    while (!stopRequested) {
         MSG message;
         while (PeekMessageW(&message, NULL, 0, 0, PM_REMOVE)) {
             TranslateMessage(&message);
