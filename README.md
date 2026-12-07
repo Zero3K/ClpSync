@@ -64,11 +64,13 @@ ClpSync.exe --install "\\server\share\clipboard.clp" --debug "C:\ClpSyncLogs\deb
 ```
 
 Create the log directory first. The service account and each interactive user
-whose worker should log need permission to append to the file. Restrict access
+whose worker should log need permission to append to the file and read its
+attributes. Restrict access
 to trusted users. The service passes the log path to its workers; log entries
 include process and session IDs, operation names, and Windows error codes, but
 not clipboard contents. A worker can also log to a file by supplying the path
-after `--debug`. Logging stops at approximately 4 MiB; move or delete the log
+after `--debug`. Identical consecutive messages are repeated at most every 30
+seconds. Logging stops at approximately 4 MiB; move or delete the log
 while debugging if more output is needed. Remove `--debug` by reinstalling the
 service normally to disable logging.
 

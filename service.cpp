@@ -198,7 +198,7 @@ int RunService(const std::wstring& path, const std::wstring& logPath)
 int InstallService(const std::wstring& path, const std::wstring& logPath)
 {
     if (!logPath.empty()) {
-        HANDLE log = CreateFileW(logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        HANDLE log = CreateFileW(logPath.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
             NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (log == INVALID_HANDLE_VALUE) {
             fwprintf(stderr, L"Could not open debug log: %lu\n", GetLastError());
