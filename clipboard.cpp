@@ -278,7 +278,17 @@ static bool WriteFileBytes(const std::wstring& path, const std::vector<BYTE>& fi
         DebugLog("Write or flush clipboard file failed error=%lu", GetLastError());
     CloseHandle(handle);
     if (ok && !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DebugLog("MoveFileExW failed error=%lu", GetLastError());
+        DWORD moveError = GetLastError();
+        DWORD attributes = GetFileAttributesW(path.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            DWORD attributesError = GetLastError();
+            DebugLog("MoveFileExW failed error=%lu destination attributes unavailable error=%lu",
+                moveError, attributesError);
+        } else {
+            DebugLog("MoveFileExW failed error=%lu destinationAttributes=%lu destinationReadOnly=%u",
+                moveError, attributes,
+                static_cast<unsigned int>((attributes & FILE_ATTRIBUTE_READONLY) != 0));
+        }
         ok = false;
     }
     if (!ok) {
